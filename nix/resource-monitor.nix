@@ -16,7 +16,7 @@ rustPlatform.buildRustPackage {
 
   # Refresh with `nix build` and copy the `got: sha256-…` from a
   # hash-mismatch error whenever native/resource-monitor/Cargo.lock changes.
-  cargoHash = "sha256-5cmG2daM1bVOA23gjjoalbx0fEL1hmqV6WZov0sUZp8=";
+  cargoHash = "sha256-QartZALjE2BxgfKcV3CJjtG6oSNE/Vcbz2ESx1UrRbk=";
 
   meta = {
     description = "Native resource diagnostics sidecar for T3 Code";
