@@ -131,7 +131,7 @@ stdenv.mkDerivation (
       fetcherVersion = 5;
       # Refresh with `nix build .#t3code-unwrapped` and copy the
       # `got: sha256-…` from a hash-mismatch error whenever pnpm-lock.yaml changes.
-      hash = "sha256-2WaOGiNimJYGQTfFt8ZlCrY8sO2uv+x9M1Zg2aXlpA8=";
+      hash = "sha256-5ncmrXOIU3sxrB6XaauC/6PPL4YyHaUO62ST1y1O2B8=";
     };
 
     preBuild = ''

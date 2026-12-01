@@ -284,10 +284,15 @@ jobs:
       - name: Restore web asset manifest
         shell: bash
         run: |
+          set -euo pipefail
           client=apps/server/dist/client
           if [[ -f "$client/vite-manifest.release.json" ]]; then
             mkdir -p "$client/.vite"
             mv "$client/vite-manifest.release.json" "$client/.vite/manifest.json"
+          elif [[ ! -f "$client/.vite/manifest.json" ]]; then
+            echo "Missing required web asset manifest in the downloaded JS bundle." >&2
+            find apps/server/dist/client -maxdepth 2 -type f -print >&2
+            exit 1
           fi
 
       - name: Install cargo-xwin

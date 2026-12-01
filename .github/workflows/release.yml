@@ -596,16 +596,21 @@ jobs:
       - name: Build JS bundle
         env:
           T3CODE_TELEMETRY_CHANNEL: ${{ github.repository == 'pingdotgg/t3code' && needs.preflight.outputs.release_channel || 'dev' }}
-        run: vp run ${{ steps.bundle_build.outputs.script }}
+          VP_REMOTE_CACHE: "off"
+        run: vp cache clean && vp run ${{ steps.bundle_build.outputs.script }}
 
       # Upload only the expected hidden file, without opting all build outputs into hidden uploads.
       - name: Stage web asset manifest
         shell: bash
         run: |
+          set -euo pipefail
           manifest=apps/server/dist/client/.vite/manifest.json
-          if [[ -f "$manifest" ]]; then
-            cp "$manifest" apps/server/dist/client/vite-manifest.release.json
+          if [[ ! -f "$manifest" ]]; then
+            echo "Missing required web asset manifest: $manifest" >&2
+            find apps/server/dist/client -maxdepth 2 -type f -print >&2
+            exit 1
           fi
+          cp "$manifest" apps/server/dist/client/vite-manifest.release.json
 
       # Two paths under apps/ so the artifact root is apps/; consumers download
       # into `apps` to restore both at their original locations.

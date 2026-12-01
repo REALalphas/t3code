@@ -261,6 +261,27 @@ const stageWebClient = Effect.fn("stageWebClient")(function* (source: string, ta
   }
 });
 
+const normalizeWebAssetManifest = Effect.fn("normalizeWebAssetManifest")(function* (source: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const manifest = path.join(source, ".vite/manifest.json");
+  const stagedManifest = path.join(source, "vite-manifest.release.json");
+
+  if (!(yield* fs.exists(manifest))) {
+    if (!(yield* fs.exists(stagedManifest))) {
+      return yield* new CliArchiveInputMissingError({
+        inputPath: manifest,
+        hint: "The JS bundle must include the staged Vite manifest before building the CLI archive.",
+      });
+    }
+    yield* fs.makeDirectory(path.join(source, ".vite"), { recursive: true });
+    yield* fs.copyFile(stagedManifest, manifest);
+  }
+
+  // This visible transport copy exists only to survive artifact upload, and must not ship.
+  yield* fs.remove(stagedManifest, { force: true });
+});
+
 /** Node links libatomic.so.1, which Ubuntu server and container images lack, so t3 carries its own. */
 const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input: {
   readonly repoRoot: string;
@@ -622,6 +643,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     `Run \`node apps/server/scripts/cli.ts build-exe${targetKey === hostKey ? "" : ` --target ${targetKey}`}\` first.`,
   );
   yield* requireInput(path.join(webClient, "index.html"), "Run `vp run --filter t3 build` first.");
+  yield* normalizeWebAssetManifest(webClient);
   yield* requireInput(
     resourceMonitorDir,
     "Build the resource monitor or pass --resource-monitor-dir.",
