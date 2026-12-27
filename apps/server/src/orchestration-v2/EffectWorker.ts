@@ -66,6 +66,24 @@ function isNonRetryableProviderTurnControlFailure(effectType: string, errorText:
   );
 }
 
+const AUTH_OR_STARTUP_FAILURE_PATTERN =
+  /AcpRequestError|AcpTransportError|ProviderAdapterOpenSessionError|timed out waiting for RPC response|\bauthenticate\b/i;
+
+function effectRetryDelayMs(
+  effectType: EffectOutbox.OrchestrationEffectV2["request"]["type"],
+  errorText: string,
+  attemptCount: number,
+): number {
+  const exponent = Math.max(0, attemptCount - 1);
+  if (
+    (effectType === "provider-turn.start" || effectType === "provider-turn.restart") &&
+    AUTH_OR_STARTUP_FAILURE_PATTERN.test(errorText)
+  ) {
+    return Math.min(60_000, 2_000 * 2 ** exponent);
+  }
+  return Math.min(30_000, 100 * 2 ** exponent);
+}
+
 // Keep an owner for starting runs when persistence or restart cleanup fails.
 const ownsStartingRun = (effectType: EffectOutbox.OrchestrationEffectV2["request"]["type"]) =>
   effectType === "provider-turn.start" || effectType === "provider-turn.restart";
@@ -806,10 +824,12 @@ export interface OrchestrationEffectWorkerV2Shape {
   readonly awaitWork: Effect.Effect<void>;
   readonly runOnce: (input?: {
     readonly maxRunningTitleGenerations?: number;
+    readonly maxRunningStartsPerProvider?: number;
   }) => Effect.Effect<boolean, OrchestrationEffectWorkerError>;
   readonly runRecoveryOnce: Effect.Effect<boolean, OrchestrationEffectWorkerError>;
   readonly nextClaimableAt: (input?: {
     readonly maxRunningTitleGenerations?: number;
+    readonly maxRunningStartsPerProvider?: number;
   }) => Effect.Effect<Option.Option<DateTime.Utc>, OrchestrationEffectWorkerError>;
   readonly drain: (maxEffects?: number) => Effect.Effect<number, OrchestrationEffectWorkerError>;
 }
@@ -1020,7 +1040,7 @@ export const layerWithOptions = (
                     effectId: effect.id,
                     workerId,
                     error,
-                    delayMs: Math.min(30_000, 100 * 2 ** Math.max(0, effect.attemptCount - 1)),
+                    delayMs: effectRetryDelayMs(effect.request.type, error, effect.attemptCount),
                   })
                   .pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
           if (!updated) {
@@ -1098,8 +1118,14 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
       const livenessPollIntervalMs = Number.isFinite(requestedLivenessPollIntervalMs)
         ? Math.max(1, Math.floor(requestedLivenessPollIntervalMs))
         : DEFAULT_EFFECT_WORKER_LIVENESS_POLL_INTERVAL_MS;
-      // Title generation can run for minutes; leave at least one worker free for turn work.
-      const claimLimits = concurrency > 1 ? { maxRunningTitleGenerations: concurrency - 1 } : {};
+      // Title generation and hung provider turn starts can run for minutes; leave at least one worker free for other work/providers.
+      const claimLimits =
+        concurrency > 1
+          ? {
+              maxRunningTitleGenerations: concurrency - 1,
+              maxRunningStartsPerProvider: concurrency - 1,
+            }
+          : {};
       // Notifications wake promptly; availableAt persists retry timing, and liveness polling recovers missed wakeups.
       const runWorker = Effect.gen(function* () {
         while (true) {

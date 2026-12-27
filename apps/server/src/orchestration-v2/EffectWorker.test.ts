@@ -848,3 +848,90 @@ it.effect.each([3, 4])(
       );
     }),
 );
+
+it.effect.each([
+  {
+    name: "auth failure",
+    error: "AcpRequestError: authenticate failed",
+    attemptCount: 1,
+    expectedDelayMs: 2_000,
+  },
+  {
+    name: "second auth failure",
+    error: "ProviderAdapterOpenSessionError: authenticate failed",
+    attemptCount: 2,
+    expectedDelayMs: 4_000,
+  },
+  {
+    name: "RPC timeout",
+    error: "AcpTransportError: session/resume timed out waiting for RPC response",
+    attemptCount: 4,
+    expectedDelayMs: 16_000,
+  },
+  {
+    name: "generic transient failure",
+    error: "temporary database lock",
+    attemptCount: 1,
+    expectedDelayMs: 100,
+  },
+])(
+  "retries provider-turn.start $name with $expectedDelayMs ms backoff",
+  ({ error, attemptCount, expectedDelayMs }) =>
+    Effect.gen(function* () {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const effectId = `effect:worker-backoff-${attemptCount}`;
+      const workerId = "worker-backoff";
+      const claimedEffect: EffectOutbox.OrchestrationEffectV2 = {
+        id: effectId,
+        commandId: CommandId.make("command:worker-backoff"),
+        threadId,
+        request: {
+          type: "provider-turn.start",
+          runId,
+        },
+        status: "running",
+        attemptCount,
+        availableAt: now,
+        leaseOwner: workerId,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+        lastError: null,
+      };
+      const retries = yield* Ref.make<ReadonlyArray<{ readonly delayMs: number }>>([]);
+      const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+        claimNext: () => Effect.succeedSome(claimedEffect),
+        get: () => Effect.succeedSome(claimedEffect),
+        awaitCancellation: () => Effect.never,
+        clearCancellation: () => Effect.void,
+        retry: (input) =>
+          Ref.update(retries, (existing) => [...existing, input]).pipe(Effect.as(true)),
+      });
+      const layerExecutor = Layer.succeed(
+        EffectWorker.OrchestrationEffectExecutorV2,
+        EffectWorker.OrchestrationEffectExecutorV2.of({
+          execute: () =>
+            Effect.fail(
+              new EffectWorker.OrchestrationEffectExecutionError({
+                effectId,
+                effectType: "provider-turn.start",
+                cause: error,
+              }),
+            ),
+        }),
+      );
+      const layerWorker = EffectWorker.layerWithOptions({ workerId }).pipe(
+        Layer.provide(Layer.merge(layerOutbox, layerExecutor)),
+      );
+
+      yield* EffectWorker.OrchestrationEffectWorkerV2.pipe(
+        Effect.flatMap((worker) => worker.runOnce()),
+        Effect.provide(layerWorker),
+      );
+
+      assert.deepEqual(
+        (yield* Ref.get(retries)).map((entry) => entry.delayMs),
+        [expectedDelayMs],
+      );
+    }),
+);

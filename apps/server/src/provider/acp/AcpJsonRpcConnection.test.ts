@@ -1648,6 +1648,85 @@ describe("AcpSessionRuntime", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect.each([
+    {
+      name: "authenticate",
+      option: "authenticateTimeout",
+      method: "authenticate",
+      script: `
+const rl = require("readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: "oauth-personal", name: "OAuth" }] } }) + "\\n");
+  }
+});`,
+      extra: {
+        authMethodId: "oauth-personal",
+        authenticateEagerly: true,
+        authenticateTimeout: "5 seconds" as const,
+      },
+    },
+    {
+      name: "session/new",
+      option: "sessionNewTimeout",
+      method: "session/new",
+      script: `
+const rl = require("readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + "\\n");
+  }
+});`,
+      extra: { sessionNewTimeout: "5 seconds" as const },
+    },
+    {
+      name: "session/resume",
+      option: "sessionResumeTimeout",
+      method: "session/resume",
+      script: `
+const rl = require("readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } }) + "\\n");
+  }
+});`,
+      extra: {
+        resumeSessionId: "existing-session",
+        resumeMethod: "resume" as const,
+        sessionResumeTimeout: "5 seconds" as const,
+      },
+    },
+  ])("fails startup when $name times out under $option", ({ method, script, extra }) =>
+    Effect.gen(function* () {
+      const requestSent = yield* Deferred.make<void>();
+      const runtime = yield* AcpSessionRuntime.make({
+        ...mockRuntimeOptions,
+        spawn: { command: "node", args: ["-e", script] },
+        ...extra,
+        requestLogger: (event) =>
+          event.method === method && event.status === "started"
+            ? Deferred.succeed(requestSent, undefined)
+            : Effect.void,
+      });
+      const startup = yield* runtime.start().pipe(Effect.result, Effect.forkChild);
+      yield* Deferred.await(requestSent);
+      yield* TestClock.adjust("5 seconds");
+      const result = yield* Fiber.join(startup);
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(result.failure).toMatchObject({
+          _tag: "AcpTransportError",
+          operation: "call-rpc",
+          method,
+          detail: `${method} timed out waiting for RPC response`,
+        });
+      }
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("sends a cancel after the cancel timeout when its prompt never goes out", () =>
     Effect.gen(function* () {
       const runtime = yield* AcpSessionRuntime.make({

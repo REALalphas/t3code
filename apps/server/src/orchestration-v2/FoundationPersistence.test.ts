@@ -3552,6 +3552,89 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
     }),
   );
 
+  it.effect(
+    "caps running provider-turn.start per provider and prefers providers with fewer running starts",
+    () =>
+      Effect.gen(function* () {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const cap = { maxRunningStartsPerProvider: 1 };
+        const insertRun = (
+          runId: string,
+          threadId: string,
+          ordinal: number,
+          provider: string,
+          providerInstanceId: string,
+        ) =>
+          sql`
+            INSERT INTO orchestration_v2_projection_runs (
+              run_id, thread_id, ordinal, provider, provider_instance_id, provider_thread_id,
+              status, requested_at, completed_at, payload_json
+            )
+            VALUES (
+              ${runId}, ${threadId}, ${ordinal}, ${provider}, ${providerInstanceId}, NULL,
+              'starting', ${now}, NULL, '{}'
+            )
+          `;
+        const startEffect = (name: string, runId: string, threadId: string) => ({
+          id: `effect:foundation-provider-cap:${name}`,
+          commandId: CommandId.make(`command:foundation-provider-cap:${name}`),
+          threadId: ThreadId.make(threadId),
+          request: {
+            type: "provider-turn.start" as const,
+            runId: RunId.make(runId),
+          },
+        });
+
+        yield* insertRun("run:ag-1", "thread:ag-1", 1, "antigravity", "antigravity_2");
+        yield* insertRun("run:ag-2", "thread:ag-2", 1, "antigravity", "antigravity_2");
+        yield* insertRun("run:codex-1", "thread:codex-1", 1, "codex", "codex");
+
+        yield* outbox.enqueue([
+          startEffect("ag-1", "run:ag-1", "thread:ag-1"),
+          startEffect("ag-2", "run:ag-2", "thread:ag-2"),
+          startEffect("codex-1", "run:codex-1", "thread:codex-1"),
+        ]);
+
+        const first = yield* outbox.claimNext({ workerId: "provider-cap-worker", ...cap });
+        assert.strictEqual(Option.getOrUndefined(first)?.id, "effect:foundation-provider-cap:ag-1");
+
+        // Even without hitting the cap, fairness prefers codex-1 (0 running) over older ag-2 (1 running).
+        const second = yield* outbox.claimNext({
+          workerId: "provider-cap-worker",
+          maxRunningStartsPerProvider: 2,
+        });
+        assert.strictEqual(
+          Option.getOrUndefined(second)?.id,
+          "effect:foundation-provider-cap:codex-1",
+        );
+
+        // Both providers are at cap=1; ag-2 stays held without waking idle workers.
+        assert.isTrue(
+          Option.isNone(yield* outbox.claimNext({ workerId: "provider-cap-worker", ...cap })),
+        );
+        assert.isTrue(Option.isNone(yield* outbox.nextClaimableAt(cap)));
+        assert.isTrue(Option.isSome(yield* outbox.nextClaimableAt()));
+
+        // Finishing ag-1 releases ag-2.
+        yield* outbox.succeed({
+          effectId: "effect:foundation-provider-cap:ag-1",
+          workerId: "provider-cap-worker",
+        });
+        const third = yield* outbox.claimNext({ workerId: "provider-cap-worker", ...cap });
+        assert.strictEqual(Option.getOrUndefined(third)?.id, "effect:foundation-provider-cap:ag-2");
+        yield* outbox.succeed({
+          effectId: "effect:foundation-provider-cap:ag-2",
+          workerId: "provider-cap-worker",
+        });
+        yield* outbox.succeed({
+          effectId: "effect:foundation-provider-cap:codex-1",
+          workerId: "provider-cap-worker",
+        });
+      }),
+  );
+
   it.effect("does not reclaim a running effect after its process-local lease expires", () =>
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;

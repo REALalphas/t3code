@@ -27,6 +27,7 @@ import {
   type AntigravityAuthConfig,
   type AntigravityProfile,
   buildAntigravityAcpSpawnInput,
+  isAntigravityNonRetryableOpenError,
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
@@ -904,4 +905,74 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }
     }),
   );
+});
+
+describe("isAntigravityNonRetryableOpenError", () => {
+  it("flags FAILED_PRECONDITION, unsupported location, and explicit non-retryable flags", () => {
+    expect(
+      isAntigravityNonRetryableOpenError(
+        new AcpErrors.AcpRequestError({
+          code: -32603,
+          errorMessage: "User location is not supported for the API use",
+          data: { status: "FAILED_PRECONDITION", retryable: false },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isAntigravityNonRetryableOpenError(
+        new AcpErrors.AcpRequestError({
+          code: -32603,
+          errorMessage: "Request failed",
+          data: { error: { status: "FAILED_PRECONDITION" } },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isAntigravityNonRetryableOpenError(
+        new AcpErrors.AcpRequestError({
+          code: -32603,
+          errorMessage: "Permanent rejection",
+          data: { retry: false },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isAntigravityNonRetryableOpenError(
+        new AcpErrors.AcpRequestError({
+          code: -32603,
+          errorMessage: "Permanent rejection",
+          data: { error: { retryable: false } },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isAntigravityNonRetryableOpenError(
+        new AcpErrors.AcpTransportError({
+          detail: "FAILED_PRECONDITION: User location is not supported for the API use",
+          cause: undefined,
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not flag transient or unrelated errors", () => {
+    expect(
+      isAntigravityNonRetryableOpenError(
+        new AcpErrors.AcpRequestError({
+          code: -32603,
+          errorMessage: "Temporary backend error",
+          data: { retryable: true },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isAntigravityNonRetryableOpenError(
+        new AcpErrors.AcpTransportError({
+          detail: "authenticate timed out waiting for RPC response",
+          cause: undefined,
+        }),
+      ),
+    ).toBe(false);
+    expect(isAntigravityNonRetryableOpenError(new Error("FAILED_PRECONDITION"))).toBe(false);
+  });
 });
