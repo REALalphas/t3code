@@ -7339,12 +7339,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       for (const lookup of stopRequestLookups) {
         assert.include(lookup, "orchestration_v2_projection_turn_items_stop_request_idx");
       }
-      // The active, activity, and pending-secret lookups; walking the ordinal index instead
-      // reads every run of an idle thread.
+      // The activity, active-waiting fallback, and pending-secret lookups; walking the ordinal
+      // index instead reads every run of an idle thread.
       const activeRunLookups = plan.filter(
         (detail) => detail.startsWith("SEARCH r ") && detail.includes("(thread_id=?"),
       );
-      assert.lengthOf(activeRunLookups, 4);
+      assert.lengthOf(activeRunLookups, 3);
       for (const lookup of activeRunLookups) {
         assert.include(lookup, "orchestration_v2_projection_runs_thread_status_idx");
       }
@@ -7388,6 +7388,389 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         "orchestration_v2_projection_turn_items_shell_pending_idx",
         pendingPlan.join("\n"),
       );
+    }),
+  );
+
+  it.effect("keeps activeRunId on an older running run when a newer run is waiting", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const runningAt = DateTime.add(now, { seconds: 1 });
+      const waitingAt = DateTime.add(now, { seconds: 2 });
+      const threadId = ThreadId.make("thread:shell-activity-waiting-fallback");
+      const projectId = ProjectId.make("project:shell-activity-waiting-fallback");
+      const runningRunId = RunId.make("run:shell-activity-waiting-fallback:running");
+      const waitingRunId = RunId.make("run:shell-activity-waiting-fallback:waiting");
+
+      yield* projectionStore.apply({
+        id: EventId.make("event:shell-activity-waiting-fallback:thread"),
+        type: "thread.created",
+        threadId,
+        occurredAt: now,
+        payload: {
+          createdBy: "user",
+          creationSource: "web",
+          id: threadId,
+          projectId,
+          title: "Activity waiting fallback",
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: threadId,
+          },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+      });
+      yield* projectionStore.apply({
+        id: EventId.make("event:shell-activity-waiting-fallback:running"),
+        type: "run.created",
+        threadId,
+        runId: runningRunId,
+        driver,
+        occurredAt: runningAt,
+        payload: {
+          id: runningRunId,
+          threadId,
+          ordinal: 1,
+          providerInstanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make("message:shell-activity-waiting-fallback:1"),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: runningAt,
+          startedAt: runningAt,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      yield* projectionStore.apply({
+        id: EventId.make("event:shell-activity-waiting-fallback:waiting"),
+        type: "run.created",
+        threadId,
+        runId: waitingRunId,
+        driver,
+        occurredAt: waitingAt,
+        payload: {
+          id: waitingRunId,
+          threadId,
+          ordinal: 2,
+          providerInstanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make("message:shell-activity-waiting-fallback:2"),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "waiting",
+          requestedAt: waitingAt,
+          startedAt: waitingAt,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+
+      const shell = (yield* projectionStore.getShellSnapshot({ projectId })).threads.find(
+        (thread) => thread.id === threadId,
+      );
+      assert.isDefined(shell);
+      assert.strictEqual(shell.activityRunStatus, "waiting");
+      assert.strictEqual(
+        shell.activityRunStartedAt && DateTime.toEpochMillis(shell.activityRunStartedAt),
+        DateTime.toEpochMillis(waitingAt),
+      );
+      assert.strictEqual(shell.activeRunId, runningRunId);
+    }),
+  );
+
+  it.effect(
+    "scans the sparse pending-item index and filters in JS for large project snapshots",
+    () =>
+      Effect.gen(function* () {
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const now = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(now);
+        const projectId = ProjectId.make("project:shell-large-pending");
+        const otherProjectId = ProjectId.make("project:shell-large-pending-other");
+        const makeThread = (threadId: ThreadId, ownerProjectId: ProjectId) =>
+          projectionStore.apply({
+            id: EventId.make(`event:${threadId}:created`),
+            type: "thread.created",
+            threadId,
+            occurredAt: now,
+            payload: {
+              createdBy: "user",
+              creationSource: "web",
+              id: threadId,
+              projectId: ownerProjectId,
+              title: threadId,
+              providerInstanceId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          });
+
+        const inScopeThreadId = ThreadId.make("thread:shell-large-pending:000");
+        const outOfScopeThreadId = ThreadId.make("thread:shell-large-pending:other");
+        yield* makeThread(inScopeThreadId, projectId);
+        yield* makeThread(outOfScopeThreadId, otherProjectId);
+        yield* sql`
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70)
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, provider_instance_id,
+            runtime_mode, interaction_mode, active_provider_thread_id,
+            created_at, updated_at, archived_at, deleted_at, payload_json
+          )
+          SELECT
+            printf('thread:shell-large-pending:%03d', n.i),
+            t.project_id,
+            printf('thread:shell-large-pending:%03d', n.i),
+            t.default_provider,
+            t.provider_instance_id,
+            t.runtime_mode,
+            t.interaction_mode,
+            t.active_provider_thread_id,
+            t.created_at,
+            t.updated_at,
+            t.archived_at,
+            t.deleted_at,
+            json_set(
+              t.payload_json,
+              '$.id', printf('thread:shell-large-pending:%03d', n.i),
+              '$.lineage.rootThreadId', printf('thread:shell-large-pending:%03d', n.i)
+            )
+          FROM orchestration_v2_projection_threads t, n
+          WHERE t.thread_id = ${inScopeThreadId}
+        `;
+        const insertPendingCommand = (
+          threadId: ThreadId,
+          itemId: string,
+          runId: RunId,
+          payloadJson?: string,
+        ) =>
+          Effect.gen(function* () {
+            yield* projectionStore.apply({
+              id: EventId.make(`event:${runId}:created`),
+              type: "run.created",
+              threadId,
+              runId,
+              driver,
+              occurredAt: now,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make(`message:${runId}`),
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            });
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_turn_items (
+                turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+                parent_item_id, ordinal, type, status, updated_at, payload_json
+              ) VALUES (
+                ${itemId}, ${threadId}, ${runId}, NULL, NULL, NULL,
+                NULL, 1, 'command_execution', 'running', ${nowIso},
+                ${
+                  payloadJson ??
+                  JSON.stringify({
+                    id: itemId,
+                    threadId,
+                    runId,
+                    nodeId: null,
+                    providerThreadId: null,
+                    providerTurnId: null,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: 1,
+                    status: "running",
+                    title: "live",
+                    input: "sleep 10",
+                    output: "",
+                    startedAt: nowIso,
+                    completedAt: null,
+                    updatedAt: nowIso,
+                    type: "command_execution",
+                  })
+                }
+              )
+            `;
+          });
+        yield* insertPendingCommand(
+          inScopeThreadId,
+          "item:shell-large-pending:in",
+          RunId.make("run:shell-large-pending:in"),
+        );
+        yield* insertPendingCommand(
+          outOfScopeThreadId,
+          "item:shell-large-pending:out",
+          RunId.make("run:shell-large-pending:out"),
+          "{malformed",
+        );
+
+        yield* Effect.gen(function* () {
+          const { statements, tracer } = traceSqlStatements();
+          const snapshot = yield* projectionStore
+            .getShellSnapshot({ projectId, location: "active" })
+            .pipe(Effect.withTracer(tracer));
+          assert.lengthOf(snapshot.threads, 71);
+          assert.strictEqual(
+            snapshot.threads.find((thread) => thread.id === inScopeThreadId)?.pendingBackgroundTasks
+              .length,
+            1,
+          );
+          assert.isUndefined(snapshot.threads.find((thread) => thread.id === outOfScopeThreadId));
+
+          const pendingQuery = statements.find((statement) =>
+            statement.includes("AS owning_provider_instance_id"),
+          );
+          assert.isDefined(pendingQuery);
+          const pendingPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+            `EXPLAIN QUERY PLAN ${pendingQuery}`,
+          )).map((row) => row.detail);
+          const scanLine = pendingPlan.find((detail) => detail.startsWith("SCAN i ")) ?? "";
+          assert.include(
+            scanLine,
+            "orchestration_v2_projection_turn_items_shell_pending_idx",
+            pendingPlan.join("\n"),
+          );
+          assert.isTrue(
+            pendingPlan.some(
+              (detail) =>
+                detail.startsWith("SEARCH r ") &&
+                detail.includes("orchestration_v2_projection_runs_run_status_idx") &&
+                detail.includes("COVERING INDEX"),
+            ),
+            pendingPlan.join("\n"),
+          );
+        }).pipe(
+          Effect.ensuring(
+            sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'item:shell-large-pending:out'`.pipe(
+              Effect.orDie,
+            ),
+          ),
+        );
+      }),
+  );
+
+  it.effect("batches missing fork source lookups in readShellSnapshotRows", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const sourceProjectId = ProjectId.make("project:shell-batched-fork-sources");
+      const forkProjectId = ProjectId.make("project:shell-batched-fork-targets");
+      const makeThread = (input: {
+        readonly threadId: ThreadId;
+        readonly projectId: ProjectId;
+        readonly forkedFrom: {
+          readonly type: "run";
+          readonly threadId: ThreadId;
+          readonly runId: RunId;
+        } | null;
+      }) =>
+        projectionStore.apply({
+          id: EventId.make(`event:${input.threadId}:created`),
+          type: "thread.created",
+          threadId: input.threadId,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: input.threadId,
+            projectId: input.projectId,
+            title: input.threadId,
+            providerInstanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: input.forkedFrom?.threadId ?? null,
+              relationshipToParent: input.forkedFrom === null ? null : "fork",
+              rootThreadId: input.forkedFrom?.threadId ?? input.threadId,
+            },
+            forkedFrom: input.forkedFrom,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+
+      const sourceA = ThreadId.make("thread:shell-batch-fork:source-a");
+      const sourceB = ThreadId.make("thread:shell-batch-fork:source-b");
+      const forkA = ThreadId.make("thread:shell-batch-fork:fork-a");
+      const forkB = ThreadId.make("thread:shell-batch-fork:fork-b");
+      yield* makeThread({ threadId: sourceA, projectId: sourceProjectId, forkedFrom: null });
+      yield* makeThread({ threadId: sourceB, projectId: sourceProjectId, forkedFrom: null });
+      yield* makeThread({
+        threadId: forkA,
+        projectId: forkProjectId,
+        forkedFrom: { type: "run", threadId: sourceA, runId: RunId.make("run:batch-fork:a") },
+      });
+      yield* makeThread({
+        threadId: forkB,
+        projectId: forkProjectId,
+        forkedFrom: { type: "run", threadId: sourceB, runId: RunId.make("run:batch-fork:b") },
+      });
+
+      const { statements, tracer } = traceSqlStatements();
+      const snapshot = yield* projectionStore
+        .getShellSnapshot({ projectId: forkProjectId })
+        .pipe(Effect.withTracer(tracer));
+      assert.sameMembers(
+        snapshot.threads.map((thread) => thread.id),
+        [forkA, forkB],
+      );
+      const threadRowQueries = statements.filter((statement) =>
+        statement.includes("AS latest_run_stop_requested"),
+      );
+      assert.lengthOf(threadRowQueries, 2);
     }),
   );
 
