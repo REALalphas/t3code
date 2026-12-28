@@ -180,6 +180,26 @@ function isAgentBusyPromptError(error: EffectAcpErrors.AcpError): boolean {
   );
 }
 
+function isNonRetryableAcpOpenError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const record = error as Record<string, unknown>;
+  if (record._tag !== "AcpRequestError") return false;
+  if (typeof record.data !== "object" || record.data === null) return false;
+  const data = record.data as Record<string, unknown>;
+  return data.retry === false || data.retryable === false;
+}
+
+function isAcpRequestTimeoutError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const record = error as Record<string, unknown>;
+  return (
+    record._tag === "AcpTransportError" &&
+    record.operation === "call-rpc" &&
+    typeof record.detail === "string" &&
+    record.detail.includes("timed out waiting for RPC response")
+  );
+}
+
 type AcpAppContextEntry = NonNullable<
   ProviderAdapter.ProviderAdapterV2TurnInput["appContext"]
 >[number];
@@ -462,6 +482,7 @@ export interface AcpAdapterV2Flavor {
     ) => Effect.Effect<AcpPromptOutcomeFailure | undefined>
   >;
   readonly requiresSignIn?: (cause: unknown) => boolean;
+  readonly isNonRetryableOpenError?: (cause: unknown) => boolean;
   /**
    * Runs before attachment paths, T3 instructions and native slash-command detection,
    * so a rewrite can turn the user's text into a native command.
@@ -8935,7 +8956,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 "method" in initialStart.failure ? initialStart.failure.method : undefined;
               if (
                 input.initialNativeThreadId === undefined ||
-                (failedMethod !== "session/load" && failedMethod !== "session/resume")
+                (failedMethod !== "session/load" && failedMethod !== "session/resume") ||
+                flavor.requiresSignIn?.(initialStart.failure) === true ||
+                flavor.isNonRetryableOpenError?.(initialStart.failure) === true ||
+                isNonRetryableAcpOpenError(initialStart.failure) ||
+                isAcpRequestTimeoutError(initialStart.failure)
               ) {
                 return yield* initialStart.failure;
               }
@@ -11998,6 +12023,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 driver,
                 providerSessionId: input.providerSessionId,
                 ...(flavor.requiresSignIn?.(cause) === true ? { requiresSignIn: true } : {}),
+                ...(flavor.isNonRetryableOpenError?.(cause) === true ||
+                isNonRetryableAcpOpenError(cause)
+                  ? { retryable: false }
+                  : {}),
                 cause,
               }),
           ),

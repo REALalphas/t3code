@@ -7,6 +7,7 @@ import {
   type RuntimeMode,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -108,6 +109,11 @@ export function antigravitySessionMeta(
     : undefined;
 }
 
+const ANTIGRAVITY_AUTHENTICATE_TIMEOUT = Duration.seconds(45);
+const ANTIGRAVITY_SESSION_NEW_TIMEOUT = Duration.seconds(45);
+const ANTIGRAVITY_SESSION_RESUME_TIMEOUT = Duration.seconds(45);
+const ANTIGRAVITY_SESSION_LOAD_TIMEOUT = Duration.seconds(60);
+
 export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(function* (
   input: AntigravityAcpRuntimeInput,
 ): Effect.fn.Return<
@@ -115,9 +121,17 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   EffectAcpErrors.AcpError,
   SecureRandom.SecureRandom | Scope.Scope
 > {
+  // Interactive browser sign-in waits on the user inside `authenticate` and is bounded by AntigravityAuth.
+  const authenticateTimeout =
+    input.authenticateTimeout ??
+    (input.onAuthorizationUrl === undefined ? ANTIGRAVITY_AUTHENTICATE_TIMEOUT : undefined);
   const context = yield* Layer.build(
     AcpSessionRuntime.layer({
       ...input,
+      ...(authenticateTimeout === undefined ? {} : { authenticateTimeout }),
+      sessionNewTimeout: input.sessionNewTimeout ?? ANTIGRAVITY_SESSION_NEW_TIMEOUT,
+      sessionResumeTimeout: input.sessionResumeTimeout ?? ANTIGRAVITY_SESSION_RESUME_TIMEOUT,
+      sessionLoadTimeout: input.sessionLoadTimeout ?? ANTIGRAVITY_SESSION_LOAD_TIMEOUT,
       authMethodId: input.authMethod ?? "oauth-personal",
       authenticateEagerly: true,
       resumeMethod: "resume",

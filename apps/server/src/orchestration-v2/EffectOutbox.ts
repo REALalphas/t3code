@@ -261,9 +261,11 @@ export interface EffectOutboxV2Shape {
     readonly workerId: string;
     readonly excludeRestartContinuations?: boolean;
     readonly maxRunningTitleGenerations?: number;
+    readonly maxRunningStartsPerProvider?: number;
   }) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
   readonly nextClaimableAt: (input?: {
     readonly maxRunningTitleGenerations?: number;
+    readonly maxRunningStartsPerProvider?: number;
   }) => Effect.Effect<Option.Option<DateTime.Utc>, EffectOutboxError>;
   readonly succeed: (input: {
     readonly effectId: string;
@@ -349,11 +351,26 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         available,
         Array.from({ length: Math.min(64, Math.max(0, Math.floor(count))) }, () => undefined),
       ).pipe(Effect.asVoid);
+    const candidateProviderInstanceIdSql = sql`(
+      SELECT candidate_run.provider_instance_id
+      FROM orchestration_v2_projection_runs AS candidate_run
+      WHERE candidate_run.run_id = json_extract(candidate.payload_json, '$.runId')
+    )`;
+    const runningStartsForCandidateProviderSql = sql`(
+      SELECT COUNT(*)
+      FROM orchestration_v2_effect_outbox AS running_start
+      JOIN orchestration_v2_projection_runs AS running_run
+        ON running_run.run_id = json_extract(running_start.payload_json, '$.runId')
+      WHERE running_start.status = 'running'
+        AND running_start.effect_type = 'provider-turn.start'
+        AND running_run.provider_instance_id = ${candidateProviderInstanceIdSql}
+    )`;
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       availableBefore?: string,
       excludeRestartContinuations = false,
       maxRunningTitleGenerations?: number,
+      maxRunningStartsPerProvider?: number,
     ) =>
       sql`
         ${
@@ -401,6 +418,15 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                   WHERE running_title.status = 'running'
                     AND running_title.effect_type = 'thread-title.generate'
                 ) < ${maxRunningTitleGenerations}
+              )`
+        }
+        AND ${
+          maxRunningStartsPerProvider === undefined
+            ? sql`1 = 1`
+            : sql`(
+                candidate.effect_type != 'provider-turn.start'
+                OR ${candidateProviderInstanceIdSql} IS NULL
+                OR ${runningStartsForCandidateProviderSql} < ${maxRunningStartsPerProvider}
               )`
         }
       `;
@@ -591,7 +617,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       ),
       // The worker polls for the next effect even when there is no work to claim.
       claimNext: Effect.fnUntraced(
-        function* ({ workerId, excludeRestartContinuations = false, maxRunningTitleGenerations }) {
+        function* ({
+          workerId,
+          excludeRestartContinuations = false,
+          maxRunningTitleGenerations,
+          maxRunningStartsPerProvider,
+        }) {
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
           // Idle claims return empty; tracing their full SQL on every poll overwhelms useful traces.
@@ -610,10 +641,17 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 nowIso,
                 excludeRestartContinuations,
                 maxRunningTitleGenerations,
+                maxRunningStartsPerProvider,
               )}
                 AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
-              -- Finish admitted turns before a backlog of new agents consumes every worker.
-              ORDER BY CASE WHEN candidate.effect_type = 'provider-turn.start' THEN 1 ELSE 0 END,
+              -- Finish admitted turns before a backlog of new agents consumes every worker,
+              -- and prefer providers with fewer running starts so one hung provider cannot starve others.
+              ORDER BY
+                CASE WHEN candidate.effect_type = 'provider-turn.start' THEN 1 ELSE 0 END,
+                CASE
+                  WHEN candidate.effect_type != 'provider-turn.start' THEN 0
+                  ELSE ${runningStartsForCandidateProviderSql}
+                END ASC,
                 candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC
               LIMIT 1
             )
@@ -648,11 +686,20 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       nextClaimableAt: Effect.fnUntraced(
         function* ({
           maxRunningTitleGenerations,
-        }: { readonly maxRunningTitleGenerations?: number } = {}) {
+          maxRunningStartsPerProvider,
+        }: {
+          readonly maxRunningTitleGenerations?: number;
+          readonly maxRunningStartsPerProvider?: number;
+        } = {}) {
           const rows = yield* sql<{ readonly available_at: string | null }>`
             SELECT MIN(candidate.available_at) AS available_at
             FROM orchestration_v2_effect_outbox AS candidate
-            WHERE ${claimableCandidatePredicate(undefined, false, maxRunningTitleGenerations)}
+            WHERE ${claimableCandidatePredicate(
+              undefined,
+              false,
+              maxRunningTitleGenerations,
+              maxRunningStartsPerProvider,
+            )}
           `.pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
           const availableAt = rows[0]?.available_at;
           if (availableAt === undefined || availableAt === null) return Option.none();

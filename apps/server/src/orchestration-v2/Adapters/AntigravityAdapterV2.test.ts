@@ -360,11 +360,33 @@ describe("AntigravityAdapterV2 session open", () => {
         cause: undefined,
       }),
       requiresSignIn: true,
+      retryable: undefined,
     },
     {
       name: "ACP authentication required",
       cause: EffectAcpErrors.AcpRequestError.authRequired(),
       requiresSignIn: true,
+      retryable: undefined,
+    },
+    {
+      name: "FAILED_PRECONDITION unsupported location",
+      cause: new EffectAcpErrors.AcpRequestError({
+        code: -32603,
+        errorMessage: "User location is not supported for the API use",
+        data: { status: "FAILED_PRECONDITION", retryable: false },
+      }),
+      requiresSignIn: undefined,
+      retryable: false,
+    },
+    {
+      name: "ACP request with retry: false",
+      cause: new EffectAcpErrors.AcpRequestError({
+        code: -32603,
+        errorMessage: "Request rejected permanently",
+        data: { retry: false },
+      }),
+      requiresSignIn: undefined,
+      retryable: false,
     },
     {
       name: "transport failure",
@@ -373,8 +395,9 @@ describe("AntigravityAdapterV2 session open", () => {
         cause: undefined,
       }),
       requiresSignIn: undefined,
+      retryable: undefined,
     },
-  ] as const)("classifies $name during session open", ({ cause, requiresSignIn }) =>
+  ] as const)("classifies $name during session open", ({ cause, requiresSignIn, retryable }) =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("antigravity-sign-in-test");
       const adapter = yield* makeAntigravityAdapterV2({
@@ -402,6 +425,68 @@ describe("AntigravityAdapterV2 session open", () => {
       assert.equal(
         error._tag === "ProviderAdapterOpenSessionError" && error.requiresSignIn,
         requiresSignIn,
+      );
+      assert.equal(
+        error._tag === "ProviderAdapterOpenSessionError" ? error.retryable : undefined,
+        retryable,
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([
+    {
+      name: "session/resume timeout",
+      cause: new EffectAcpErrors.AcpTransportError({
+        operation: "call-rpc",
+        method: "session/resume",
+        detail: "session/resume timed out waiting for RPC response",
+        cause: undefined,
+      }),
+      retryable: undefined,
+    },
+    {
+      name: "non-retryable FAILED_PRECONDITION on session/resume",
+      cause: new EffectAcpErrors.AcpRequestError({
+        code: -32603,
+        errorMessage: "User location is not supported for the API use",
+        method: "session/resume",
+        data: { status: "FAILED_PRECONDITION", retryable: false },
+      }),
+      retryable: false,
+    },
+  ] as const)("does not fall back to session/new after $name", ({ cause, retryable }) =>
+    Effect.gen(function* () {
+      let makeRuntimeCalls = 0;
+      const instanceId = ProviderInstanceId.make("antigravity-no-fallback-test");
+      const adapter = yield* makeAntigravityAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        makeRuntime: () => {
+          makeRuntimeCalls += 1;
+          return Effect.fail(cause);
+        },
+        withProcess: (_stop, task) => task,
+        defaultModel: Effect.undefined,
+      });
+      const error = yield* adapter
+        .openSession({
+          threadId: ThreadId.make("thread-antigravity-no-fallback"),
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-no-fallback"),
+          initialNativeThreadId: "existing-native-session",
+          modelSelection: { instanceId, model: "gemini-test-low" },
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: process.cwd(),
+          }),
+        })
+        .pipe(Effect.flip);
+
+      assert.equal(makeRuntimeCalls, 1);
+      assert.equal(error._tag, "ProviderAdapterOpenSessionError");
+      assert.equal(
+        error._tag === "ProviderAdapterOpenSessionError" ? error.retryable : undefined,
+        retryable,
       );
     }).pipe(Effect.provide(layerSession)),
   );

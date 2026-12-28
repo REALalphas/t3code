@@ -176,6 +176,44 @@ export function isAntigravitySignInRequiredError(error: unknown): boolean {
   );
 }
 
+const NON_RETRYABLE_PRECONDITION_PATTERN = /\bFAILED_PRECONDITION\b/i;
+const UNSUPPORTED_LOCATION_PATTERN = /user location is not supported/i;
+
+function dataIndicatesNonRetryable(data: unknown): boolean {
+  if (typeof data !== "object" || data === null) return false;
+  const record = data as Record<string, unknown>;
+  if (record.retry === false || record.retryable === false) return true;
+  if (record.status === "FAILED_PRECONDITION") return true;
+  if (typeof record.error === "object" && record.error !== null) {
+    const nested = record.error as Record<string, unknown>;
+    if (
+      nested.retry === false ||
+      nested.retryable === false ||
+      nested.status === "FAILED_PRECONDITION"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isAntigravityNonRetryableOpenError(error: unknown): boolean {
+  if (isAcpRequestError(error)) {
+    return (
+      dataIndicatesNonRetryable(error.data) ||
+      NON_RETRYABLE_PRECONDITION_PATTERN.test(error.errorMessage) ||
+      UNSUPPORTED_LOCATION_PATTERN.test(error.errorMessage)
+    );
+  }
+  if (isAcpTransportError(error) && error.detail !== undefined) {
+    return (
+      NON_RETRYABLE_PRECONDITION_PATTERN.test(error.detail) ||
+      UNSUPPORTED_LOCATION_PATTERN.test(error.detail)
+    );
+  }
+  return false;
+}
+
 export interface AntigravityInstanceDirectories {
   readonly profile: string;
   /** Keep beside the profile: 120-character archive members under its longer name would exceed Windows' 260-character limit. */
