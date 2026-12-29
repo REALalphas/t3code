@@ -1,13 +1,7 @@
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveProjectIconModelSelection } from "@t3tools/shared/serverSettings";
-import {
-  CommandId,
-  EventId,
-  type ProjectId,
-  type ProjectIconColor,
-  type ProjectIconOverride,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, EventId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectIconColor, ProjectIconOverride } from "@t3tools/contracts/project";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

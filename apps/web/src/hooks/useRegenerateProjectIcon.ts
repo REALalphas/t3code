@@ -1,4 +1,4 @@
-import { scopeProjectKey, type ScopedProjectRef } from "@t3tools/contracts";
+import { scopeProjectKey, type ScopedProjectRef } from "@t3tools/contracts/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -7,10 +7,10 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { projectEnvironment, regeneratingProjectIconKeysAtom } from "../state/projects";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { msg } from "gt-react";
-import { m } from "../i18n/messages";
+import { useGT } from "gt-react";
 
 export function useRegenerateProjectIcon() {
+  const gt = useGT();
   const updateProject = useOrchestrationCommand(projectEnvironment.update, {
     reportFailure: false,
   });
@@ -26,7 +26,7 @@ export function useRegenerateProjectIcon() {
     const progressToast = toastManager.add(
       stackedThreadToast({
         type: "loading",
-        title: m(msg("Regenerating project icon…")),
+        title: gt`Regenerating project icon…`,
         timeout: 0,
       }),
     );
@@ -47,17 +47,17 @@ export function useRegenerateProjectIcon() {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: m(msg("Failed to regenerate project icon")),
+          title: gt`Failed to regenerate project icon`,
           description:
-            error instanceof Error ? error.message : m(msg("Could not generate project icon.")),
+            error instanceof Error ? error.message : gt`Could not generate project icon.`,
         }),
       );
     } else {
       toastManager.add(
         stackedThreadToast({
           type: "info",
-          title: m(msg("Project icon updated")),
-          description: m(msg("The icon was successfully regenerated.")),
+          title: gt`Project icon updated`,
+          description: gt`The icon was successfully regenerated.`,
         }),
       );
     }

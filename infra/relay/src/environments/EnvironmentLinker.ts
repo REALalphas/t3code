@@ -25,6 +25,9 @@ import * as EnvironmentLinks from "./EnvironmentLinks.ts";
 import * as ManagedEndpointProvider from "./ManagedEndpointProvider.ts";
 import * as RelayConfiguration from "../Config.ts";
 
+// Matches `verifyRelayJwt`, which accepts a challenge for this long past its expiry.
+const LINK_CHALLENGE_CLOCK_TOLERANCE_SECONDS = 60;
+
 export class EnvironmentLinkProofExpired extends Schema.TaggedError<EnvironmentLinkProofExpired>()(
   "EnvironmentLinkProofExpired",
   {
@@ -184,6 +187,7 @@ const make = Effect.gen(function* () {
         "relay.link.notifications_enabled": input.request.notificationsEnabled,
         "relay.link.live_activities_enabled": input.request.liveActivitiesEnabled,
         "relay.link.managed_tunnels_enabled": input.request.managedTunnelsEnabled,
+        "relay.link.can_pin_ml_dsa": candidate.mintKeyAlgorithms?.includes("ML-DSA-65") === true,
       });
       if (candidate.exp <= nowSeconds) {
         return yield* new EnvironmentLinkProofExpired({
@@ -276,7 +280,10 @@ const make = Effect.gen(function* () {
         thumbprint: "relay-environment-link-challenge",
         jti: challenge.jti,
         iat: challenge.iat,
-        expiresAt: expiresAt.value,
+        // Its own expiry, not the proof's: a host with a slow clock signs proofs that end sooner.
+        expiresAt: DateTime.makeUnsafe(
+          (challenge.exp + LINK_CHALLENGE_CLOCK_TOLERANCE_SECONDS + 1) * 1_000,
+        ),
       });
       if (!consumedChallenge) {
         return yield* new EnvironmentLinkProofInvalid({
@@ -310,11 +317,17 @@ const make = Effect.gen(function* () {
       }
       // An unlink whose teardown failed leaves its tunnel behind, and provisioning would reuse it by
       // name. Finish the teardown before any new link, publish-only too: once that link is active
-      // it could turn tunnels on and inherit the old one.
+      // it could turn tunnels on and inherit the old one. Forced, because a host whose link was
+      // revoked keeps its connector up, and Cloudflare refuses to delete a connected tunnel.
       if (existing === null) {
         const key = { userId: input.userId, environmentId: verified.environmentId };
         const leftover = yield* managedEndpointProvider.prepareDeprovision(key);
-        if (!(yield* managedEndpointProvider.deprovision({ ...key, target: leftover }))) {
+        const removed = yield* managedEndpointProvider.deprovision({
+          ...key,
+          target: leftover,
+          forceDisconnect: true,
+        });
+        if (!removed) {
           return yield* new ManagedEndpointProvider.ManagedEndpointDeprovisioningFailed({
             ...key,
             stage: "claim-deprovision",

@@ -99,9 +99,9 @@ export function AccountEmailText(props: {
     <RedactedSensitiveText
       key={`${value}:${hideAccountEmails}`}
       value={value}
-      ariaLabel={gt("Toggle account email visibility")}
-      revealTooltip={gt("Click to reveal email")}
-      hideTooltip={gt("Click to hide email")}
+      ariaLabel={gt`Toggle account email visibility`}
+      revealTooltip={gt`Click to reveal email`}
+      hideTooltip={gt`Click to hide email`}
       className={props.className}
     />
   ) : (

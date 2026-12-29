@@ -1,8 +1,6 @@
-import {
-  resolveTextGenerationSelectionEnabled,
-  type OrchestrationV2CompleteComposerInput,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2CompleteComposerInput } from "@t3tools/contracts/orchestrationV2";
+import { resolveTextGenerationSelectionEnabled } from "@t3tools/contracts/settings";
 import { estimateTextTokens } from "@t3tools/provider-core/server/handoffBudget";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

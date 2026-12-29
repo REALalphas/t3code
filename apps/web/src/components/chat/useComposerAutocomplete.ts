@@ -1,9 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  MAX_COMPOSER_AUTOCOMPLETE_DRAFT_LENGTH,
-  type EnvironmentId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MAX_COMPOSER_AUTOCOMPLETE_DRAFT_LENGTH } from "@t3tools/contracts/orchestrationV2";
 import { useEffect, useRef, useState } from "react";
 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
